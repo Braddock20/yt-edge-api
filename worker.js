@@ -694,13 +694,25 @@ export default {
       }
       if (p === "/info") return await handleInfo(params);
       if (p === "/formats") return await handleFormats(params);
-      if (p === "/resolve") return await handleResolve(params, new URL(request.url).origin);
+      if (p === "/resolve") {
+        try {
+          return await handleResolve(params, new URL(request.url).origin);
+        } catch (e) {
+          return json({ ok: false, error: String(e && e.message ? e.message : e) }, 502);
+        }
+      }
       // /yt relays through the edge: Google's signed URLs are bound to the
       // IP that resolved them, so a direct 302 can 403 for a different client
       // IP. /direct keeps the zero-relay 302 for callers whose IP matches.
       if (p === "/yt") return await handleStream2(request, params);
-      if (p === "/direct") return await handleRedirect(params, new URL(request.url).origin);
-      if (p === "/stream") return await handleStream(request, params);
+      if (p === "/direct") {
+        try {
+          return await handleRedirect(params, new URL(request.url).origin);
+        } catch (e) {
+          return json({ ok: false, error: String(e && e.message ? e.message : e) }, 502);
+        }
+      }
+      if (p === "/stream") return await handleStream2(request, params);
       return json({ ok: false, error: "not found", endpoints: ["/health", "/info", "/formats", "/resolve", "/yt", "/stream"] }, 404);
     } catch (e) {
       const msg = String(e && e.message ? e.message : e);
