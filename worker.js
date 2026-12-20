@@ -106,7 +106,51 @@ async function callPlayer(id, client) {
 // Candidate probing. The merged format list keeps one entry per client+url
 // (not per itag), so a signed url that YouTube refuses - preview cap, IP
 // mismatch, expired - is simply skipped in favour of the next candidate.
+async function serveSigned(request, params) {
+  let raw;
+  try { raw = unb64u(params.get("src")); } catch (e) { return json({ ok: false, error: "bad src" }, 400); }
+  let u;
+  try { u = new URL(raw); } catch (e) { return json({ ok: false, error: "bad src" }, 400); }
+  // only ever relay Google's own media hosts - this must not become an open proxy
+  if (u.protocol !== "https:" || !/(^|\.)googlevideo\.com$/.test(u.hostname)) {
+    return json({ ok: false, error: "src host not allowed" }, 400);
+  }
+  const range = request.headers.get("Range");
+  const rangeStart = range ? parseInt(String(range).replace("bytes=", "").split("-")[0] || "0", 10) || 0 : 0;
+  const headers = new Headers();
+  if (range) headers.set("Range", range);
+  const up = await fetch(withSeq(raw, rangeStart, range), { headers: headers });
+  const expLen = range ? expectedRangeLength(range) : null;
+  const gotLen = up.headers.get("Content-Length");
+  const refused = up.status === 403 || up.status === 410 || up.status === 416 || up.status >= 500 ||
+    (expLen && gotLen && parseInt(gotLen, 10) < expLen);
+  if (refused) {
+    try { if (up.body) await up.body.cancel(); } catch (e) {}
+    return null;
+  }
+  const mime = (params.get("mime") || u.searchParams.get("mime") || "application/octet-stream").split(";")[0];
+  const ext = mime === "audio/mp4" ? "m4a" : (mime.split("/")[1] || "bin");
+  const base = safeName(params.get("name") || params.get("url") || "media");
+  const out = new Headers(CORS);
+  out.set("Content-Type", mime);
+  out.set("X-Format-Itag", u.searchParams.get("itag") || params.get("format") || "");
+  out.set("X-Served-From", "signed-link");
+  out.set("Content-Disposition", "attachment; filename=\"" + base.replace(/[^\x20-\x7E]/g, "_").replace(/"/g, "_") + "." + ext + "\"; filename*=UTF-8''" + encodeURIComponent(base + "." + ext));
+  out.set("Accept-Ranges", "bytes");
+  if (gotLen) out.set("Content-Length", gotLen);
+  const cr = up.headers.get("Content-Range");
+  if (cr) out.set("Content-Range", cr);
+  out.set("Cache-Control", "public, max-age=600");
+  return new Response(up.body, { status: up.status === 206 ? 206 : 200, headers: out });
+}
+
 async function handleStream2(request, params) {
+  if (params.get("src")) {
+    try {
+      const r = await serveSigned(request, params);
+      if (r) return r;
+    } catch (e) {}
+  }
   try {
     return await handleStream2Inner(request, params);
   } catch (e) {
@@ -225,8 +269,8 @@ async function handleStream2Inner(request, params) {
       if (!forcedItag) {
         try {
           await caches.default.put(pickKey, new Response(String(target.itag), {
-            headers: { "Content-Type": "text/plain" },
-          }), { cf: { cacheTtl: 600 } });
+            headers: { "Content-Type": "text/plain", "Cache-Control": "public, max-age=600" },
+          }));
         } catch (e) {}
       }
       const outHeaders = new Headers(CORS);
@@ -360,8 +404,8 @@ async function fetchPlayer(id, fresh) {
   if (!best) throw new Error("blocked (" + lastErr + ")");
   try {
     await cache.put(key, new Response(JSON.stringify(best), {
-      headers: { "Content-Type": "application/json" },
-    }), { cf: { cacheTtl: 60 } });
+      headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=900" },
+    }));
   } catch (e) {}
   return best;
 }
@@ -384,11 +428,26 @@ function filesize(f) {
 // the API returns therefore points back at the edge relay (/stream) pinned to
 // the exact itag it describes; the raw signed URL is kept as `rawUrl` only for
 // callers that share the Worker's IP.
-function relayUrl(origin, id, f) {
-  return origin + "/stream?url=" + encodeURIComponent(id) + "&format=" + f.itag;
+function b64u(str) {
+  return btoa(str).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function unb64u(str) {
+  const p = String(str).replace(/-/g, "+").replace(/_/g, "/");
+  return atob(p + "===".slice((p.length + 3) % 4));
 }
 
-function describe(f, origin, id) {
+// The link also carries the signed Google URL (src). /stream then fetches the
+// media straight away instead of asking YouTube's player API a second time -
+// that second call is what trips the "confirm you're not a bot" check.
+function relayUrl(origin, id, f, meta) {
+  let u = origin + "/stream?url=" + encodeURIComponent(id) + "&format=" + f.itag;
+  if (meta && meta.title) u += "&name=" + encodeURIComponent(safeName(meta.title));
+  if (f.mimeType) u += "&mime=" + encodeURIComponent(String(f.mimeType).split(";")[0]);
+  if (f.url) u += "&src=" + b64u(f.url);
+  return u;
+}
+
+function describe(f, origin, id, meta) {
   return {
     itag: f.itag,
     ext: (f.mimeType || "").split("/")[1] || "",
@@ -399,7 +458,7 @@ function describe(f, origin, id) {
     fps: f.fps || null,
     bitrate: f.bitrate || null,
     size: f.contentLength || null,
-    url: f.url && origin && id ? relayUrl(origin, id, f) : (f.url || null),
+    url: f.url && origin && id ? relayUrl(origin, id, f, meta) : (f.url || null),
     rawUrl: f.url || null,
   };
 }
@@ -521,9 +580,9 @@ async function handleResolve(params, origin) {
   }
 
   const out = { ok: true, video: meta, type: type, quality: q || "best", codec: codec || "any" };
-  if (video) out.media = describe(video, origin, id);
-  if (audio) out.audio = describe(audio, origin, id);
-  if (prog) out.media = describe(prog, origin, id);
+  if (video) out.media = describe(video, origin, id, meta);
+  if (audio) out.audio = describe(audio, origin, id, meta);
+  if (prog) out.media = describe(prog, origin, id, meta);
   if (!out.media && !out.audio) {
     out.ok = false;
     out.error = "no direct stream url available for this request";
@@ -549,11 +608,12 @@ async function handleFormats(params, origin) {
   const data = await fetchPlayer(id);
   const all = (data.streamingData && data.streamingData.adaptiveFormats) || [];
   const prog = (data.streamingData && data.streamingData.formats) || [];
+  const fmeta = metaOf(data);
   return json({
     ok: true,
-    video: metaOf(data),
-    adaptive: all.filter(function (f) { return f.url; }).map(function (f) { return describe(f, origin, id); }),
-    progressive: prog.filter(function (f) { return f.url; }).map(function (f) { return describe(f, origin, id); }),
+    video: fmeta,
+    adaptive: all.filter(function (f) { return f.url; }).map(function (f) { return describe(f, origin, id, fmeta); }),
+    progressive: prog.filter(function (f) { return f.url; }).map(function (f) { return describe(f, origin, id, fmeta); }),
   });
 }
 
@@ -571,7 +631,7 @@ async function handleInfo(params) {
   }
   const data = await fetchPlayer(id);
   const built = json({ ok: true, video: metaOf(data) });
-  await cache.put(key, built.clone(), { cf: { cacheTtl: 300 } });
+  await cache.put(key, built.clone());
   const h = new Headers(built.headers);
   h.set("X-Cache", "MISS");
   return new Response(built.body, { status: 200, headers: h });

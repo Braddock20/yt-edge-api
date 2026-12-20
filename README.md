@@ -29,7 +29,7 @@ straight from Google's CDN at full speed.
 
 Best match as JSON. Every `url` in the response (`media.url`, `audio.url`,
 `download.url`) is an edge relay link pinned to the exact itag it describes, so
-it downloads from **any IP**. `rawUrl` is Google's own signed URL: it is bound
+it downloads from **any IP**. Each link carries the signed Google URL (`src`, restricted to googlevideo.com), so `/stream` serves it immediately instead of asking YouTube's player API a second time, which is what triggers "Sign in to confirm you're not a bot". If Google refuses the embedded URL (expired or a different egress IP) the Worker falls back to a fresh resolve. `rawUrl` is Google's own signed URL: it is bound
 to the Worker's IP and only works for callers that share it - use `url`.
 type: audio | video | both | progressive (default video)
 quality: max height - 1080, 720, 480 (default best)
