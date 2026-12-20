@@ -147,7 +147,8 @@ async function handleStream2Inner(request, params) {
   const forcedItag = parseInt(params.get("format") || "0", 10) || 0;
   if (forcedItag) pinnedItag = forcedItag;
 
-  for (let round = 0; round < 6; round++) {
+  let budget = 0;
+  for (let round = 0; round < 3; round++) {
     // tried-map is per round: a re-resolve may hand back the same itag with a
     // fresh signature, so a url that failed earlier must be retryable
     const tried = {};
@@ -188,6 +189,7 @@ async function handleStream2Inner(request, params) {
     }
     for (const target of pool) {
       if (tried[target.url]) continue;
+      if (++budget > 6) break;
       tried[target.url] = true;
       let up;
       try {
@@ -286,10 +288,14 @@ async function fetchPlayer(id, fresh) {
 
   let best = null;
   let lastErr = "no client answered";
-  for (let round = 0; round < 3; round++) {
+  for (let round = 0; round < 2; round++) {
     const found = [];
     // ask every client at once: parallel resolution halves the latency
-    const answers = await Promise.all(CLIENTS.map(async function (client) {
+    // round 0 asks every client at once (parallel = fastest);
+    // retries ask a single client so one invocation stays under
+    // Cloudflare's 50-subrequest limit
+    const list = round === 0 ? CLIENTS : [CLIENTS[0]];
+    const answers = await Promise.all(list.map(async function (client) {
       try {
         const data = await callPlayer(id, client);
         const st = (data.playabilityStatus || {}).status;
