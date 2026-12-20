@@ -49,6 +49,10 @@ const CLIENTS = [
   },
 ];
 
+// Optional signed-in YouTube cookie (Worker secret YT_COOKIE). Sent ONLY to
+// youtube.com's player endpoint, never to googlevideo, never logged or echoed.
+let COOKIE = "";
+
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
@@ -91,20 +95,18 @@ async function callPlayer(id, client) {
   };
   Object.assign(ctx.client, client.extra);
   const body = { context: ctx, videoId: id, contentCheckOk: true, racyCheckOk: true };
+  const hdrs = {
+    "Content-Type": "application/json",
+    "User-Agent": client.ua,
+    "X-Youtube-Client-Name": String(client.cid),
+    "X-Youtube-Client-Version": client.ver,
+    "Origin": "https://www.youtube.com",
+    "Accept-Language": "en-US,en;q=0.9",
+  };
+  if (COOKIE) hdrs["Cookie"] = COOKIE;
   const res = await fetch(
     "https://www.youtube.com/youtubei/v1/player?key=" + client.key + "&prettyPrint=false",
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "User-Agent": client.ua,
-        "X-Youtube-Client-Name": String(client.cid),
-        "X-Youtube-Client-Version": client.ver,
-        "Origin": "https://www.youtube.com",
-        "Accept-Language": "en-US,en;q=0.9",
-      },
-      body: JSON.stringify(body),
-    }
+    { method: "POST", headers: hdrs, body: JSON.stringify(body) }
   );
   if (!res.ok) throw new Error("innertube HTTP " + res.status);
   return await res.json();
@@ -775,7 +777,8 @@ function index() {
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
+    COOKIE = (env && env.YT_COOKIE ? String(env.YT_COOKIE) : "").replace(/[\r\n]+/g, "").trim();
     const url = new URL(request.url);
     const params = url.searchParams;
     if (request.method === "OPTIONS") {
@@ -802,6 +805,7 @@ export default {
           colo: request.cf && request.cf.colo,
           time: new Date().toISOString(),
           country: request.cf && request.cf.country,
+          cookie: !!COOKIE,
         });
       }
       if (p === "/info") return await handleInfo(params);

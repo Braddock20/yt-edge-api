@@ -141,6 +141,15 @@ with requests.get(f"{API}/yt", params={"url": "VIDEO_ID", "type": "audio"},
 - `type=audio` returns AAC (m4a). Opus/WebM variants are also listed by
   `/formats` but some are preview-capped.
 
+## Optional: signed-in cookie
+
+Set the Worker secret `YT_COOKIE` (a browser `Cookie` header from a signed-in
+YouTube session). It is sent only to youtube.com's player endpoint, never to
+Google's media servers, and never returned by the API. `/health` shows
+`"cookie": true` when it is set. The deploy workflow copies the GitHub Actions
+secret `YT_COOKIE` into the Worker on every push. It is a full Google session:
+treat it like a password, prefer a throwaway account, never commit it.
+
 ## Deploy
 
 ~~~bash
