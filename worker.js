@@ -110,12 +110,13 @@ async function handleStream2(request, params) {
   try {
     return await handleStream2Inner(request, params);
   } catch (e) {
+    const inner = String(e && e.message ? e.message : e);
     try {
       return await handleStream(request, params);
     } catch (e2) {
       return json({
         ok: false,
-        error: String(e2 && e2.message ? e2.message : e2),
+        error: inner + " | fallback: " + String(e2 && e2.message ? e2.message : e2),
         hint: "edge could not serve the media; retry",
       }, 502);
     }
@@ -613,7 +614,7 @@ async function handleStream(request, params) {
     if (up.status === 403 || up.status === 410) {
       lastErr = "upstream HTTP " + up.status;
       up = null;
-      await sleep(120 * (round + 1));
+      await sleep(120 * (attempt + 1));
       continue;
     }
     break;
