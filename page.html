@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>YT Edge API - browser tester</title>
+<style>
+  :root{color-scheme:dark}
+  *{box-sizing:border-box}
+  body{margin:0;background:#0b0d12;color:#e6e8ee;font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  .wrap{max-width:900px;margin:0 auto;padding:28px 20px 60px}
+  h1{font-size:22px;margin:0 0 4px}
+  p.sub{color:#8b93a7;margin:0 0 22px}
+  .row{display:flex;gap:8px;flex-wrap:wrap}
+  input{flex:1 1 320px;padding:11px 13px;border-radius:9px;border:1px solid #262b36;background:#12151d;color:#e6e8ee;font-size:14px}
+  button{padding:11px 15px;border-radius:9px;border:1px solid #2b3purple;background:#1b2230;color:#e6e8ee;font-size:14px;cursor:pointer}
+  button:hover{background:#232c3d}
+  button.p{background:#2b6cff;border-color:#2b6cff;color:#fff}
+  button.p:hover{background:#3b79ff}
+  .btns{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 20px}
+  pre{background:#0f131b;border:1px solid #1e2430;border-radius:10px;padding:14px;overflow:auto;max-height:60vh;font-size:12.5px;color:#c8d0e0;white-space:pre-wrap;word-break:break-word}
+  .tag{display:inline-block;background:#151b26;border:1px solid #232b3a;border-radius:999px;padding:3px 10px;margin:0 6px 6px 0;font-size:12px;color:#9aa4ba}
+  a{color:#6ea8ff}
+  .note{color:#8b93a7;font-size:12.5px;margin-top:18px}
+  code{background:#151b26;padding:1px 5px;border-radius:4px;font-size:12.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>YT Edge API</h1>
+  <p class="sub">Cloudflare Workers edge - no cookies, no login. Enter any YouTube URL.</p>
+  <div class="row">
+    <input id="u" value="https://youtu.be/hgYhws0AHcg" placeholder="https://youtu.be/VIDEO_ID or 11-char id">
+    <button class="p" onclick="go('/info')">Get info</button>
+    <button onclick="go('/formats')">List formats</button>
+    <button onclick="go('/resolve?type=audio')">Resolve audio</button>
+    <button onclick="go('/resolve?type=video&quality=1080')">Resolve 1080p</button>
+  </div>
+  <div class="btns">
+    <button class="p" onclick="dl('audio')">Play / save audio</button>
+    <button onclick="dl('video&quality=1080')">Play / save video</button>
+    <button onclick="dl('direct')">Direct link (no relay)</button>
+    <button onclick="fetchRaw('/health')">Health</button>
+  </div>
+  <div>
+    <span class="tag">edge</span><span class="tag">no cookies</span><span class="tag">no login</span>
+    <span class="tag">no eval</span><span class="tag">range-aware</span>
+  </div>
+  <pre id="out">Ready. Paste a URL and press a button.</pre>
+  <p class="note">Endpoints: <code>/info</code> <code>/formats</code> <code>/resolve</code> <code>/yt</code> <code>/direct</code> <code>/stream</code> <code>/health</code><br>
+  If a request returns 429, YouTube is rate-limiting the edge IP for that moment - press the button again.
+  Some titles are download-capped from datacenter IPs; fetch those from a home connection or via <code>/direct</code>.</p>
+</div>
+<script>
+var out=document.getElementById('out'), u=document.getElementById('u');
+function base(){return location.origin}
+function show(t){out.textContent=typeof t==='string'?t:JSON.stringify(t,null,2)}
+function q(){return 'url='+encodeURIComponent(u.value.trim())}
+function go(path){
+  show('loading '+path+' ...');
+  fetch(base()+path+(path.indexOf('?')>-1?'&':'?')+q())
+    .then(function(r){return r.text().then(function(b){show(r.status+' '+r.statusText+'\n\n'+b)})})
+    .catch(function(e){show('error: '+e.message)});
+}
+function fetchRaw(path){
+  fetch(base()+path).then(function(r){return r.text()}).then(show).catch(function(e){show('error: '+e.message)});
+}
+function dl(type){
+  if(type==='direct'){window.open(base()+'/direct?'+q()+'&type=audio','_blank');return}
+  var url=base()+'/yt?'+q()+'&type='+type;
+  show('opening '+url+' ...\n\n(this downloads or plays the media directly)');
+  window.open(url,'_blank');
+}
+</script>
+</body>
+</html>

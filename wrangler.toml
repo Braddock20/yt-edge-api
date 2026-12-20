@@ -1,0 +1,9 @@
+name = "yt-edge-api"
+main = "worker.js"
+compatibility_date = "2025-06-01"
+workers_dev = true
+
+[[rules]]
+type = "Text"
+globs = ["**/*.html"]
+fallthrough = true

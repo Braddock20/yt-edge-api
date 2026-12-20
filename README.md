@@ -1,0 +1,139 @@
+# YT Edge API - the fastest YouTube audio/video API on Cloudflare Workers
+
+**Live:** https://yt-edge-api.talesapi.workers.dev
+
+A YouTube audio + video API running on Cloudflare's edge network.
+
+| | |
+|---|---|
+| **No cookies** | never sent, never requested |
+| **No login** | no account, no OAuth, no session |
+| **No HTML scraping** | talks to YouTube's InnerTube player API directly |
+| **No eval** | ANDROID / IOS clients return *unciphered* stream URLs |
+| **Zero relay** | /yt returns a signed Google CDN URL; the client downloads from Google's edge |
+| **Edge latency** | served from the nearest PoP worldwide |
+
+Why it is fast: the API never proxies media bytes unless you ask (/stream).
+It resolves a signed googlevideo.com URL and the client pulls the file
+straight from Google's CDN at full speed.
+
+---
+
+## Endpoints
+
+### GET /health
+
+    {"ok":true,"service":"YT Edge API","colo":"IAD","time":"...","country":"US"}
+
+### GET /resolve?url=&type=&quality=&codec=&format=
+
+Best match as JSON, with the direct URL.
+type: audio | video | both | progressive (default video)
+quality: max height - 1080, 720, 480 (default best)
+codec: avc1 | av01 | vp9     format: exact itag
+
+~~~bash
+curl "https://yt-edge-api.talesapi.workers.dev/resolve?url=https://youtu.be/dQw4w9WgXcQ&type=audio"
+~~~
+
+### GET /yt?url=&type=&quality=
+
+**Media download through the edge.** Fastest reliable path - one
+request, no JSON parsing. Range-aware, so resumable downloads work.
+Use GET /direct for the zero-relay 302 to Google's CDN (it can 403 when the
+client IP differs from the IP that resolved the URL).
+
+~~~bash
+curl -L -o song.m4a "https://yt-edge-api.talesapi.workers.dev/yt?url=https://youtu.be/dQw4w9WgXcQ&type=audio"
+~~~
+
+### GET /info?url=
+
+Metadata only: title, author, duration, views, thumbnail, live flag.
+
+### GET /formats?url=
+
+Every available format with its direct URL, quality label, codecs and size.
+
+### GET /stream?url=&type=
+
+Media proxied through the edge. Range-aware (206 Partial Content), correct
+Content-Type and Content-Disposition. Use it when a client needs same-origin
+bytes; use /yt when it does not.
+
+---
+
+## Quick start
+
+~~~bash
+# audio, direct from Google's CDN
+curl -L -o song.m4a "https://yt-edge-api.talesapi.workers.dev/yt?url=https://youtu.be/dQw4w9WgXcQ&type=audio"
+
+# 1080p video (video-only stream, H.264 mp4)
+curl -L -o video.mp4 "https://yt-edge-api.talesapi.workers.dev/yt?url=https://youtu.be/dQw4w9WgXcQ&type=video&quality=1080"
+
+# video + audio separately, then mux locally
+curl "https://yt-edge-api.talesapi.workers.dev/resolve?url=VIDEO&type=both" -o both.json
+# .media.url = video, .audio.url = audio
+ffmpeg -i video.mp4 -i audio.m4a -c copy final.mp4
+
+# mp3 needs a transcode (Workers have no ffmpeg)
+curl -L -o audio.m4a "https://yt-edge-api.talesapi.workers.dev/yt?url=VIDEO&type=audio"
+ffmpeg -i audio.m4a -c:a libmp3lame -b:a 192k song.mp3
+~~~
+
+Python client:
+
+~~~python
+import requests
+
+API = "https://yt-edge-api.talesapi.workers.dev"
+
+r = requests.get(f"{API}/resolve", params={"url": "https://youtu.be/dQw4w9WgXcQ",
+                                            "type": "audio"}).json()
+print(r["video"]["title"], "->", r["download"]["url"])
+
+with requests.get(f"{API}/yt", params={"url": "VIDEO_ID", "type": "audio"},
+                  stream=True) as f:
+    with open("out.m4a", "wb") as fh:
+        for chunk in f.iter_content(1 << 16):
+            fh.write(chunk)
+~~~
+
+---
+
+## Notes and limits
+
+- Public videos only. No DRM, no paid, age-gated or geo-blocked content, no
+  region bypass. The API has no cookies, so it only sees what an anonymous
+  visitor sees.
+- Direct URLs are signed by Google and expire (about 6 hours) and are bound
+  to the IP that requested them - resolve a fresh URL instead of storing one.
+- Video streams are video-only (muxing needs ffmpeg); type=progressive
+  returns a single 360p audio+video file, type=both returns both parts.
+- mp3 is not available directly - Workers cannot transcode. The API returns
+  m4a (AAC) and webm (Opus); convert client-side.
+- CORS is open on every endpoint, so it works from browsers and mobile apps.
+
+## Known limits (measured, not guessed)
+
+- **Edge-IP download cap.** For some videos YouTube serves anonymous
+  datacenter requests only a capped window of the stream (measured here:
+  ~400 KB for itag 139, ~1 MB for itag 140). The API re-signs and retries
+  automatically, but the cap is YouTube-side. When you hit it, fetch from a
+  residential IP: use `GET /direct` from your own machine, or run the local
+  `yt_downloader.py` CLI from home (it supports `--proxy`).
+- **One itag per download.** Range requests must all come from the same
+  format or the file is corrupt. The API pins the chosen itag in the edge
+  cache and returns it as the `X-Format-Itag` response header; force one
+  explicitly with `?format=139`. The largest audio variant is the full
+  stream - the small ones are previews.
+- `type=audio` returns AAC (m4a). Opus/WebM variants are also listed by
+  `/formats` but some are preview-capped.
+
+## Deploy
+
+~~~bash
+npm i -g wrangler
+wrangler deploy            # wrangler.toml is included
+~~~
