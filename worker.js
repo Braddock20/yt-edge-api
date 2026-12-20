@@ -107,6 +107,22 @@ async function callPlayer(id, client) {
 // (not per itag), so a signed url that YouTube refuses - preview cap, IP
 // mismatch, expired - is simply skipped in favour of the next candidate.
 async function handleStream2(request, params) {
+  try {
+    return await handleStream2Inner(request, params);
+  } catch (e) {
+    try {
+      return await handleStream(request, params);
+    } catch (e2) {
+      return json({
+        ok: false,
+        error: String(e2 && e2.message ? e2.message : e2),
+        hint: "edge could not serve the media; retry",
+      }, 502);
+    }
+  }
+}
+
+async function handleStream2Inner(request, params) {
   const id = extractId(params.get("url"));
   if (!id) return json({ ok: false, error: "missing or invalid url parameter" }, 400);
   const type = (params.get("type") || "video").toLowerCase();

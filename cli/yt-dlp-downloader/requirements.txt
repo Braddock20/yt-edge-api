@@ -1,0 +1,3 @@
+# YouTube downloader - no cookies, no login
+# yt-dlp is the extractor; everything else is stdlib.
+yt-dlp>=2025.1.1
