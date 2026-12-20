@@ -126,6 +126,13 @@ with requests.get(f"{API}/yt", params={"url": "VIDEO_ID", "type": "audio"},
   automatically, but the cap is YouTube-side. When you hit it, fetch from a
   residential IP: use `GET /direct` from your own machine, or run the local
   `yt_downloader.py` CLI from home (it supports `--proxy`).
+- **Bot check / PO tokens.** YouTube increasingly answers anonymous
+  datacenter IPs (Cloudflare included) with "Sign in to confirm you're not a
+  bot" or capped streams; yt-dlp now lists PO tokens as required for the
+  ANDROID, IOS and ANDROID_VR clients. The Worker asks all three, keeps every
+  client's error in the response, and retries, but it cannot remove that check.
+  For videos that stay blocked, run `cli/yt_downloader.py` from a home
+  connection.
 - **One itag per download.** Range requests must all come from the same
   format or the file is corrupt. The API pins the chosen itag in the edge
   cache and returns it as the `X-Format-Itag` response header; force one

@@ -29,16 +29,23 @@ import PAGE from "./page.html";
 const WEB_KEY = "AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8";
 const AND_KEY = "AIzaSyA8eiZmM1FaDVjRy-df2KTyQ_vz_yYM39w";
 
+// Versions track yt-dlp's current client table; YouTube flags stale app versions.
 const CLIENTS = [
   {
-    name: "ANDROID", cid: 3, ver: "20.10.38", key: AND_KEY,
-    ua: "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip",
+    name: "ANDROID", cid: 3, ver: "21.26.364", key: AND_KEY,
+    ua: "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip",
     extra: { androidSdkVersion: 30, osName: "Android", osVersion: "11" },
   },
   {
-    name: "IOS", cid: 5, ver: "20.10.4", key: WEB_KEY,
-    ua: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X)",
-    extra: { deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.1.22D72" },
+    // Quest app client: a separate fingerprint, often answers when ANDROID is bot-checked
+    name: "ANDROID_VR", cid: 28, ver: "1.65.10", key: WEB_KEY,
+    ua: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+    extra: { deviceMake: "Oculus", deviceModel: "Quest 3", androidSdkVersion: 32, osName: "Android", osVersion: "12L" },
+  },
+  {
+    name: "IOS", cid: 5, ver: "21.26.4", key: WEB_KEY,
+    ua: "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+    extra: { deviceMake: "Apple", deviceModel: "iPhone16,2", osName: "iPhone", osVersion: "18.3.2.22D82" },
   },
 ];
 
@@ -343,6 +350,7 @@ async function fetchPlayer(id, fresh) {
   }
 
   let best = null;
+  const errs = {};
   let lastErr = "no client answered";
   for (let round = 0; round < 2; round++) {
     const found = [];
@@ -350,7 +358,7 @@ async function fetchPlayer(id, fresh) {
     // round 0 asks every client at once (parallel = fastest);
     // retries ask a single client so one invocation stays under
     // Cloudflare's 50-subrequest limit
-    const list = round === 0 ? CLIENTS : [CLIENTS[0]];
+    const list = round === 0 ? CLIENTS : [CLIENTS[1]];
     const answers = await Promise.all(list.map(async function (client) {
       try {
         const data = await callPlayer(id, client);
@@ -363,9 +371,11 @@ async function fetchPlayer(id, fresh) {
           return { data: data, plain: plain, aud: aud };
         }
         lastErr = client.name + ": " + st + " " + ((data.playabilityStatus || {}).reason || "");
+        errs[client.name] = st + " " + ((data.playabilityStatus || {}).reason || "");
         return null;
       } catch (e) {
         lastErr = client.name + ": " + e.message;
+        errs[client.name] = e.message;
         return null;
       }
     }));
@@ -401,7 +411,10 @@ async function fetchPlayer(id, fresh) {
     }
     await sleep(120 * (round + 1));
   }
-  if (!best) throw new Error("blocked (" + lastErr + ")");
+  if (!best) {
+    const all = Object.keys(errs).map(function (k) { return k + ": " + errs[k]; }).join(" | ");
+    throw new Error("blocked (" + (all || lastErr) + ")");
+  }
   try {
     await cache.put(key, new Response(JSON.stringify(best), {
       headers: { "Content-Type": "application/json", "Cache-Control": "public, max-age=900" },
