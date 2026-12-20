@@ -183,7 +183,17 @@ async function handleStream2Inner(request, params) {
     // itag may serve the remaining ranges.
     // At the start of a download (rangeStart 0) any candidate may serve the
     // first bytes; mid-file we must stick to the pinned itag or the file breaks.
-    if (pinnedItag && rangeStart > 0) {
+    if (forcedItag) {
+      // An explicit ?format= (every url this API hands out carries one) must
+      // be served as exactly that itag, from the adaptive or progressive
+      // list, whatever ?type= says - otherwise the file differs from what the
+      // JSON described.
+      pool = all.concat(prog).filter(function (f) {
+        return f.itag === forcedItag && f.url;
+      });
+      pool.sort(function (a, b) { return (b.contentLength || 0) - (a.contentLength || 0); });
+      if (!pool.length) lastErr = "format " + forcedItag + " is not available for this video";
+    } else if (pinnedItag && rangeStart > 0) {
       const only = pool.filter(function (f) { return f.itag === pinnedItag; });
       if (only.length) pool = only;
     }
@@ -212,11 +222,13 @@ async function handleStream2Inner(request, params) {
         lastErr = "short body " + gotLen + "/" + expLen;
         continue;
       }
-      try {
-        await caches.default.put(pickKey, new Response(String(target.itag), {
-          headers: { "Content-Type": "text/plain" },
-        }), { cf: { cacheTtl: 600 } });
-      } catch (e) {}
+      if (!forcedItag) {
+        try {
+          await caches.default.put(pickKey, new Response(String(target.itag), {
+            headers: { "Content-Type": "text/plain" },
+          }), { cf: { cacheTtl: 600 } });
+        } catch (e) {}
+      }
       const outHeaders = new Headers(CORS);
       outHeaders.set("X-Format-Itag", String(target.itag));
       outHeaders.set("Content-Type", (target.mimeType || "application/octet-stream").split(";")[0]);
@@ -367,7 +379,16 @@ function heightOf(f) {
 function filesize(f) {
   return f.contentLength || f.approxDurationMs && undefined || f.filesize || f.contentLength || 0;
 }
-function describe(f) {
+// Google's signed media URLs are bound to the IP that resolved them (this
+// Worker's egress IP), so handing them to a client gives a 403. Every `url`
+// the API returns therefore points back at the edge relay (/stream) pinned to
+// the exact itag it describes; the raw signed URL is kept as `rawUrl` only for
+// callers that share the Worker's IP.
+function relayUrl(origin, id, f) {
+  return origin + "/stream?url=" + encodeURIComponent(id) + "&format=" + f.itag;
+}
+
+function describe(f, origin, id) {
   return {
     itag: f.itag,
     ext: (f.mimeType || "").split("/")[1] || "",
@@ -378,7 +399,8 @@ function describe(f) {
     fps: f.fps || null,
     bitrate: f.bitrate || null,
     size: f.contentLength || null,
-    url: f.url || null,
+    url: f.url && origin && id ? relayUrl(origin, id, f) : (f.url || null),
+    rawUrl: f.url || null,
   };
 }
 
@@ -404,8 +426,13 @@ function pickVideo(formats, maxH, codec) {
 
 function pickAudio(formats, wantM4a) {
   let pool = formats.filter(function (f) { return isType(f, "audio/") && f.url; });
-  const m4a = pool.filter(function (f) { return (f.mimeType || "").indexOf("audio/mp4") === 0; });
-  const webm = pool.filter(function (f) { return (f.mimeType || "").indexOf("audio/webm") === 0; });
+  // largest variant first: the small ones are preview-capped, the biggest is
+  // the full stream (same rule /yt applies)
+  const bySize = function (a, b) {
+    return (parseInt(b.contentLength || 0, 10) - parseInt(a.contentLength || 0, 10)) || ((b.bitrate || 0) - (a.bitrate || 0));
+  };
+  const m4a = pool.filter(function (f) { return (f.mimeType || "").indexOf("audio/mp4") === 0; }).sort(bySize);
+  const webm = pool.filter(function (f) { return (f.mimeType || "").indexOf("audio/webm") === 0; }).sort(bySize);
   if (wantM4a === false) return webm[0] || null;
   if (wantM4a === true) return m4a[0] || null;
   return m4a[0] || webm[0] || null;
@@ -494,17 +521,17 @@ async function handleResolve(params, origin) {
   }
 
   const out = { ok: true, video: meta, type: type, quality: q || "best", codec: codec || "any" };
-  if (video) out.media = describe(video);
-  if (audio) out.audio = describe(audio);
-  if (prog) out.media = describe(prog);
+  if (video) out.media = describe(video, origin, id);
+  if (audio) out.audio = describe(audio, origin, id);
+  if (prog) out.media = describe(prog, origin, id);
   if (!out.media && !out.audio) {
     out.ok = false;
     out.error = "no direct stream url available for this request";
   } else {
     const chosen = out.media || out.audio;
     out.download = {
-      url: origin + "/stream?url=" + encodeURIComponent(id) + "&type=" + (out.media ? "video" : "audio") + (chosen.itag ? "&format=" + chosen.itag : ""),
-      rawUrl: chosen.url,
+      url: chosen.url,
+      rawUrl: chosen.rawUrl,
       filename: filenameFor(meta, out.media ? (out.media.mimeType ? { mimeType: out.media.mimeType } : null) : null),
       type: out.media ? "video" : "audio",
       expiresIn: 21600,
@@ -516,7 +543,7 @@ async function handleResolve(params, origin) {
   return json(out);
 }
 
-async function handleFormats(params) {
+async function handleFormats(params, origin) {
   const id = extractId(params.get("url"));
   if (!id) return json({ ok: false, error: "missing or invalid url parameter" }, 400);
   const data = await fetchPlayer(id);
@@ -525,8 +552,8 @@ async function handleFormats(params) {
   return json({
     ok: true,
     video: metaOf(data),
-    adaptive: all.filter(function (f) { return f.url; }).map(describe),
-    progressive: prog.filter(function (f) { return f.url; }).map(describe),
+    adaptive: all.filter(function (f) { return f.url; }).map(function (f) { return describe(f, origin, id); }),
+    progressive: prog.filter(function (f) { return f.url; }).map(function (f) { return describe(f, origin, id); }),
   });
 }
 
@@ -593,6 +620,11 @@ async function handleStream(request, params) {
     } else {
       target = pickAudio(all, null);
     }
+    const wantItag = parseInt(params.get("format") || "0", 10) || 0;
+    if (wantItag) {
+      target = all.concat(prog).find(function (f) { return f.itag === wantItag && f.url; }) || null;
+      if (!target) { lastErr = "format " + wantItag + " is not available for this video"; break; }
+    }
     if (!target) { lastErr = "no stream for type " + type; break; }
     up = await fetch(target.url, { headers: headers });
     const expLen = range ? expectedRangeLength(range) : null;
@@ -651,18 +683,18 @@ async function handleStream(request, params) {
 function index() {
   return json({
     name: "YT Edge API",
-    version: "1.1.0",
+    version: "1.2.0",
     runtime: "Cloudflare Workers (edge)",
     cookies: false,
     login: false,
     endpoints: {
       "/health": "liveness + colo",
       "/info?url=": "metadata json",
-      "/formats?url=": "all formats + direct urls",
-      "/resolve?url=&type=&quality=&codec=&format=": "best match json",
+      "/formats?url=": "all formats; each url is an edge relay link that works from any IP",
+      "/resolve?url=&type=&quality=&codec=&format=": "best match json (media.url / audio.url / download.url all download from any IP)",
       "/yt?url=&type=&quality=": "media download (edge relay, Range aware)",
       "/direct?url=&type=&quality=": "302 straight to the signed media url",
-      "/stream?url=&type=": "proxied media bytes (Range aware)",
+      "/stream?url=&type=&format=": "proxied media bytes (Range aware); format pins an exact itag",
     },
     types: ["audio", "video", "both", "progressive"],
     example: "/resolve?url=https://youtu.be/dQw4w9WgXcQ&type=audio",
@@ -700,7 +732,7 @@ export default {
         });
       }
       if (p === "/info") return await handleInfo(params);
-      if (p === "/formats") return await handleFormats(params);
+      if (p === "/formats") return await handleFormats(params, url.origin);
       if (p === "/resolve") {
         try {
           return await handleResolve(params, new URL(request.url).origin);

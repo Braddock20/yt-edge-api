@@ -27,7 +27,10 @@ straight from Google's CDN at full speed.
 
 ### GET /resolve?url=&type=&quality=&codec=&format=
 
-Best match as JSON, with the direct URL.
+Best match as JSON. Every `url` in the response (`media.url`, `audio.url`,
+`download.url`) is an edge relay link pinned to the exact itag it describes, so
+it downloads from **any IP**. `rawUrl` is Google's own signed URL: it is bound
+to the Worker's IP and only works for callers that share it - use `url`.
 type: audio | video | both | progressive (default video)
 quality: max height - 1080, 720, 480 (default best)
 codec: avc1 | av01 | vp9     format: exact itag
@@ -53,11 +56,11 @@ Metadata only: title, author, duration, views, thumbnail, live flag.
 
 ### GET /formats?url=
 
-Every available format with its direct URL, quality label, codecs and size.
+Every available format with its relay `url` (works from any IP), the raw signed `rawUrl`, quality label, codecs and size.
 
-### GET /stream?url=&type=
+### GET /stream?url=&type=&format=
 
-Media proxied through the edge. Range-aware (206 Partial Content), correct
+Media proxied through the edge. `format=<itag>` serves exactly that itag (adaptive or progressive); an itag the video does not have returns a clear error instead of a different file. Range-aware (206 Partial Content), correct
 Content-Type and Content-Disposition. Use it when a client needs same-origin
 bytes; use /yt when it does not.
 
